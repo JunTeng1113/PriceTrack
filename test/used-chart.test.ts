@@ -120,11 +120,13 @@ test("品牌按鈕只留該品牌的盒鬚圖，而且不重畫整頁", () => {
   expect(document.getElementById("keep")).not.toBeNull()
 })
 
-test("各系列二手行情上下限畫在同一條價格軸上，重疊的預算並排", () => {
+test("各系列二手行情改成橫向積木，價格重疊才往上疊", () => {
   const rtx4070 = "NVIDIA RTX4070"
   const ti16 = "NVIDIA RTX4060Ti-16GB"
+  const rtx4060 = "NVIDIA RTX4060"
   const card4070 = "華碩 DUAL-RTX4070-O12G"
   const card4060 = "華碩 DUAL-RTX4060TI-O16G"
+  const cardPlain = "華碩 DUAL-RTX4060-O8G"
   const repeat = "https://example.com/seller/repeat"
   const series = update(emptySeries(), [{
     capturedAt: "2024-06-15T02:00:00.000Z",
@@ -138,6 +140,9 @@ test("各系列二手行情上下限畫在同一條價格軸上，重疊的預�
             </optgroup>
             <optgroup label="${ti16}">
               <option>${card4060}(2655MHz), $14990</option>
+            </optgroup>
+            <optgroup label="${rtx4060}">
+              <option>${cardPlain}(2497MHz), $9990</option>
             </optgroup>
           </select>
         </td>
@@ -159,27 +164,46 @@ test("各系列二手行情上下限畫在同一條價格軸上，重疊的預�
     ask(card4060, "2026-06-02", 15000),
     ask(card4060, "2026-06-03", 16000),
     ask(card4060, "2026-06-04", 17000),
+    ask(cardPlain, "2026-06-01", 8000),
+    ask(cardPlain, "2026-06-02", 9000),
+    ask(cardPlain, "2026-06-03", 10000),
+    ask(cardPlain, "2026-06-04", 11000),
   ]
   const actions = [
     { type: "setChipGroup" as const, name: rtx4070 },
     { type: "setChipGroup" as const, name: ti16 },
+    { type: "setChipGroup" as const, name: rtx4060 },
     { type: "setRange" as const, start: "2020-01-01", end: "2026-06-15" },
   ]
   const doc = documentOf(renderPage(series, actions, posts))
   const chart = doc.querySelector("[aria-label='各核心規格二手行情'] svg[data-budget-chart]")
   const bands = [...(chart?.querySelectorAll("[data-budget-band]") ?? [])]
   const band = (label: string): Element | undefined => bands.find((node) => node.getAttribute("data-label") === label)
+  const plain = band("4060")
   const lowerCard = band("4060Ti 16G")
   const upperCard = band("4070")
+  const plainRect = plain?.querySelector("rect")
+  const lowerRect = lowerCard?.querySelector("rect")
+  const upperRect = upperCard?.querySelector("rect")
 
   expect(chart).not.toBeNull()
-  expect(bands.map((node) => node.getAttribute("data-label"))).toEqual(["4060Ti 16G", "4070"])
+  expect(chart?.querySelector("[data-budget-axis='x']")).not.toBeNull()
+  expect(bands.map((node) => node.getAttribute("data-label"))).toEqual(["4060", "4060Ti 16G", "4070"])
+  expect(plain?.getAttribute("data-lower")).toBe("8500")
+  expect(plain?.getAttribute("data-upper")).toBe("10500")
+  expect(plain?.getAttribute("data-lane")).toBe("0")
   expect(lowerCard?.getAttribute("data-lower")).toBe("14500")
   expect(lowerCard?.getAttribute("data-upper")).toBe("16500")
+  expect(lowerCard?.getAttribute("data-lane")).toBe("0")
   expect(upperCard?.getAttribute("data-lower")).toBe("15500")
   expect(upperCard?.getAttribute("data-upper")).toBe("17500")
+  expect(upperCard?.getAttribute("data-lane")).toBe("1")
   expect(lowerCard?.querySelector("title")?.textContent).toBe("4060Ti 16G $14,500–$16,500")
-  expect(rangeOverlap(lowerCard?.querySelector("rect"), upperCard?.querySelector("rect"))).toBe(true)
+  expect(Number(plainRect?.getAttribute("y"))).toBe(Number(lowerRect?.getAttribute("y")))
+  expect(Number(upperRect?.getAttribute("y"))).toBeLessThan(Number(lowerRect?.getAttribute("y")))
+  expect(Number(lowerRect?.getAttribute("width"))).toBeGreaterThan(Number(lowerRect?.getAttribute("height")))
+  expect(horizontalOverlap(lowerRect, upperRect)).toBe(true)
+  expect(horizontalOverlap(plainRect, lowerRect)).toBe(false)
   expect(doc.querySelector(`[aria-label="${rtx4070}"]`)).not.toBeNull()
   expect(doc.querySelector(`[aria-label="${ti16}"]`)).not.toBeNull()
 
@@ -190,13 +214,13 @@ test("各系列二手行情上下限畫在同一條價格軸上，重疊的預�
   expect(hybrid.querySelector("[data-label='4060Ti 16G']")?.getAttribute("data-lower")).toBe("13500")
 })
 
-function rangeOverlap(left: Element | null | undefined, right: Element | null | undefined): boolean {
+function horizontalOverlap(left: Element | null | undefined, right: Element | null | undefined): boolean {
   if (left === undefined || left === null || right === undefined || right === null) {
     return false
   }
-  const leftTop = Number(left.getAttribute("y"))
-  const leftBottom = leftTop + Number(left.getAttribute("height"))
-  const rightTop = Number(right.getAttribute("y"))
-  const rightBottom = rightTop + Number(right.getAttribute("height"))
-  return Math.min(leftBottom, rightBottom) - Math.max(leftTop, rightTop) > 0
+  const leftStart = Number(left.getAttribute("x"))
+  const leftEnd = leftStart + Number(left.getAttribute("width"))
+  const rightStart = Number(right.getAttribute("x"))
+  const rightEnd = rightStart + Number(right.getAttribute("width"))
+  return Math.min(leftEnd, rightEnd) - Math.max(leftStart, rightStart) > 0
 }

@@ -1672,7 +1672,7 @@ function budgetCaption(window: IndicatorWindow): string {
   const sample = window === "hybrid"
     ? "混合窗口先看過去 30 天，不滿 5 筆就往前補到 5 筆，最長 90 天。"
     : ""
-  return `直條是各核心規格在${budgetWindowPhrase(window)}的二手開價四分位距，離群開價先拿掉。${sample}下緣到上緣是多數開價的落點，中線是中位數。和同一條價格重疊的直條，就是這個預算買得到的規格；高出上緣就比多數開價貴。`
+  return `橫條的左緣到右緣是各核心規格在${budgetWindowPhrase(window)}的二手開價四分位距，離群開價先拿掉。${sample}價格沒有重疊的橫條排在同一列，有重疊就往上疊。同一段價格上的橫條，就是這個預算買得到的規格；右緣以右就比多數開價貴。`
 }
 
 function budgetSeriesLabel(group: string): string {
@@ -1826,76 +1826,141 @@ export function budgetChartMarkup(view: View, window: IndicatorWindow): string {
       median: span.median,
     })
   }
-  bands.sort((left, right) =>
-    left.median - right.median
-    || left.lower - right.lower
-    || left.upper - right.upper
-    || left.label.localeCompare(right.label, "zh-Hant"),
-  )
   if (bands.length === 0) {
     return ""
   }
   return budgetSection(bands, window)
 }
 
+type BudgetBlock = BudgetBand & { lane: number }
+
+function budgetLanes(bands: readonly BudgetBand[]): BudgetBlock[] {
+  const ordered = [...bands].sort((left, right) =>
+    left.lower - right.lower
+    || left.upper - right.upper
+    || left.label.localeCompare(right.label, "zh-Hant"),
+  )
+  const laneEnds: number[] = []
+  const placed: BudgetBlock[] = []
+  for (const band of ordered) {
+    let lane = -1
+    for (let index = 0; index < laneEnds.length; index += 1) {
+      const end = laneEnds[index] ?? band.lower
+      if (end < band.lower) {
+        lane = index
+        break
+      }
+    }
+    if (lane < 0) {
+      lane = laneEnds.length
+      laneEnds.push(band.upper)
+    } else {
+      laneEnds[lane] = band.upper
+    }
+    placed.push({ ...band, lane })
+  }
+  return placed
+}
+
+function budgetBlockBox(
+  lower: number,
+  upper: number,
+  xOf: (price: number) => number,
+  plotLeft: number,
+  plotRight: number,
+): { x: number; width: number } {
+  let start = xOf(lower)
+  let end = xOf(upper)
+  const minWidth = 8
+  if (end - start < minWidth) {
+    const mid = (start + end) / 2
+    start = mid - minWidth / 2
+    end = mid + minWidth / 2
+  }
+  if (start < plotLeft) {
+    end += plotLeft - start
+    start = plotLeft
+  }
+  if (end > plotRight) {
+    start -= end - plotRight
+    end = plotRight
+  }
+  if (start < plotLeft) {
+    start = plotLeft
+  }
+  const width = end - start
+  return { x: start, width: width < 1 ? 1 : width }
+}
+
 function budgetSection(bands: readonly BudgetBand[], window: IndicatorWindow): string {
-  const first = bands[0]
+  const placed = budgetLanes(bands)
+  const first = placed[0]
   if (first === undefined) {
     return ""
   }
   let min = first.lower
   let max = first.upper
-  for (const band of bands) {
+  let laneCount = 1
+  for (const band of placed) {
     if (band.lower < min) {
       min = band.lower
     }
     if (band.upper > max) {
       max = band.upper
     }
+    if (band.lane + 1 > laneCount) {
+      laneCount = band.lane + 1
+    }
   }
   const axis = steppedPriceBounds(min, max)
-  const plotTopY = 10
-  const plotBottomY = 108
-  const axisX = 64
-  const column = 70
-  const barWidth = 28
-  const viewWidth = axisX + bands.length * column + 16
-  const viewHeight = 156
-  const yOf = (price: number): number => {
+  const viewWidth = 768
+  const plotLeft = 44
+  const plotRight = viewWidth - 44
+  const barHeight = 26
+  const lanePitch = 46
+  const topPad = 18
+  const plotBottom = topPad + laneCount * lanePitch
+  const viewHeight = plotBottom + 22
+  const xOf = (price: number): number => {
     const span = axis.upper - axis.lower
     if (span === 0) {
-      return (plotTopY + plotBottomY) / 2
+      return (plotLeft + plotRight) / 2
     }
-    return plotTopY + (1 - (price - axis.lower) / span) * (plotBottomY - plotTopY)
+    return plotLeft + ((price - axis.lower) / span) * (plotRight - plotLeft)
   }
   const ticks = priceTicks(axis.lower, axis.upper).filter((price, index, all) => index % 2 === 0 || price === all.at(-1))
   const grid = ticks.map((price) => {
-    const y = yOf(price).toFixed(2)
-    return `<path d="M${axisX} ${y} H${viewWidth - 8}" fill="none" stroke="#e2e8f0" stroke-width="0.6" /><text data-budget-axis="y" x="60" y="${y}" font-size="7" fill="#334155" text-anchor="end" dominant-baseline="middle">${formatPrice(price)}</text>`
+    const x = xOf(price).toFixed(2)
+    return `<path d="M${x} ${topPad} V${plotBottom}" fill="none" stroke="#e2e8f0" stroke-width="0.6" /><text data-budget-axis="x" x="${x}" y="${plotBottom + 14}" font-size="11" fill="#334155" text-anchor="middle">${formatPrice(price)}</text>`
   }).join("")
-  const figures = bands.map((band, index) => {
-    const yUpper = yOf(band.upper)
-    const yLower = yOf(band.lower)
-    const rawHeight = yLower - yUpper
-    const height = rawHeight < 1.2 ? 1.2 : rawHeight
-    const y = rawHeight < 1.2 ? (yUpper + yLower) / 2 - 0.6 : yUpper
-    const x = axisX + index * column + (column - barWidth) / 2
-    const center = x + barWidth / 2
-    const yMedian = yOf(band.median).toFixed(2)
-    const nameY = 124
+  const baseline = `<path d="M${plotLeft} ${plotBottom} H${plotRight}" fill="none" stroke="#334155" stroke-width="0.8" />`
+  const drawn = [...placed].sort((left, right) => left.lane - right.lane || left.lower - right.lower || left.label.localeCompare(right.label, "zh-Hant"))
+  const figures = drawn.map((band) => {
+    const box = budgetBlockBox(band.lower, band.upper, xOf, plotLeft, plotRight)
+    const y = plotBottom - (band.lane + 1) * lanePitch + (lanePitch - barHeight)
+    const medianX = xOf(band.median)
+    const labelWidth = band.label.length * 7.2
+    const inside = box.width >= labelWidth + 8
+    let nameX = box.x + box.width / 2
+    const half = labelWidth / 2
+    if (nameX - half < 4) {
+      nameX = 4 + half
+    }
+    if (nameX + half > viewWidth - 4) {
+      nameX = viewWidth - 4 - half
+    }
+    const nameY = inside ? y + barHeight / 2 : y - 4
+    const baseline = inside ? "middle" : "auto"
     return [
-      `<g data-budget-band data-group="${escapeAttribute(band.group)}" data-label="${escapeAttribute(band.label)}" data-lower="${band.lower}" data-upper="${band.upper}" data-median="${band.median}">`,
+      `<g data-budget-band data-group="${escapeAttribute(band.group)}" data-label="${escapeAttribute(band.label)}" data-lower="${band.lower}" data-upper="${band.upper}" data-median="${band.median}" data-lane="${band.lane}">`,
       `<title>${escapeHtml(band.label)} ${formatSellingPrice(band.lower)}–${formatSellingPrice(band.upper)}</title>`,
-      `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barWidth}" height="${height.toFixed(2)}" fill="#c5d4ea" stroke="#1e293b" stroke-width="0.7" />`,
-      `<path data-median d="M${x.toFixed(2)} ${yMedian} H${(x + barWidth).toFixed(2)}" fill="none" stroke="#1e293b" stroke-width="1.3" />`,
-      `<text x="${center.toFixed(2)}" y="${nameY}" font-size="7" fill="#0f172a" text-anchor="middle">${escapeHtml(band.label)}</text>`,
-      `<text x="${center.toFixed(2)}" y="136" font-size="6" fill="#334155" text-anchor="middle">上 ${formatSellingPrice(band.upper)}</text>`,
-      `<text x="${center.toFixed(2)}" y="146" font-size="6" fill="#334155" text-anchor="middle">下 ${formatSellingPrice(band.lower)}</text>`,
+      `<rect x="${box.x.toFixed(2)}" y="${y.toFixed(2)}" width="${box.width.toFixed(2)}" height="${barHeight}" fill="#c5d4ea" stroke="#1e293b" stroke-width="0.8" />`,
+      `<path data-median d="M${medianX.toFixed(2)} ${y.toFixed(2)} V${(y + barHeight).toFixed(2)}" fill="none" stroke="#1e293b" stroke-width="1.2" />`,
+      `<text x="${nameX.toFixed(2)}" y="${nameY.toFixed(2)}" font-size="12" fill="#0f172a" text-anchor="middle" dominant-baseline="${baseline}">${escapeHtml(band.label)}</text>`,
       "</g>",
     ].join("")
   }).join("")
-  const pixelWidth = Math.round(300 * viewWidth / viewHeight)
-  const svg = `<svg data-budget-chart viewBox="0 0 ${viewWidth} ${viewHeight}" width="${pixelWidth}" height="300" role="img">${grid}${figures}</svg>`
+  const svg = `<svg data-budget-chart viewBox="0 0 ${viewWidth} ${viewHeight}" width="${viewWidth}" height="${viewHeight}" role="img">${grid}${baseline}${figures}</svg>`
   return `<section aria-label="各核心規格二手行情" class="mb-8 flex flex-col gap-2 text-sm"><h2 class="font-medium">各核心規格二手行情</h2><p>${escapeHtml(budgetCaption(window))}</p><div class="overflow-x-auto">${svg}</div></section>`
 }
 
