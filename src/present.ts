@@ -58,6 +58,7 @@ export type View = {
     }[]
     readout: { date: string; code: string; sellingPrice: number } | null
     used: readonly UsedBox[]
+    usedPosts: readonly UsedPost[]
   }[]
   trend: readonly {
     group: string
@@ -612,6 +613,12 @@ export function present(series: PriceSeries, actions: readonly Action[], usedPos
       return [{ code, brand: brandOf(code), onSale: prepared.sellingNow.has(code), quotes }]
     })
     const groupCodes = allSeries.map((line) => line.code)
+    const codeSet = new Set(groupCodes)
+    const asks = queryRange === null
+      ? []
+      : recordedPosts.filter((post) =>
+        codeSet.has(post.code) && post.date >= queryRange.start && post.date <= queryRange.end,
+      )
     const branded = allSeries.filter((line) => selectedBrands.length === 0 || selectedBrands.includes(brandGroup(line.brand)))
     const shown = onSaleOnly ? branded.filter((line) => line.onSale) : branded
     const activeFocus = shown.some((line) => line.code === focus) ? focus : ""
@@ -630,6 +637,7 @@ export function present(series: PriceSeries, actions: readonly Action[], usedPos
       allSeries,
       readout: readoutFor(lines, pointer),
       used: usedBoxes(recordedPosts, groupCodes, queryRange),
+      usedPosts: asks,
     }
   })
 

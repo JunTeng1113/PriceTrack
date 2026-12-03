@@ -3,6 +3,7 @@ import {
   adoptChartMark,
   applyChartMode,
   applyIndicator,
+  budgetChartMarkup,
   chartCacheKey,
   modelSection,
   renderBrandSvg,
@@ -210,6 +211,25 @@ function ModelChartSection({
 
 const MemoModelChartSection = memo(ModelChartSection)
 
+function BudgetChart({
+  view,
+  indicator,
+}: {
+  view: View
+  indicator: IndicatorWindow
+}): ReactNode {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const markup = budgetChartMarkup(view, indicator)
+  useLayoutEffect(() => {
+    const host = hostRef.current
+    if (host === null) {
+      return
+    }
+    host.innerHTML = markup
+  }, [markup])
+  return <div ref={hostRef} className="contents" />
+}
+
 function ModelChartList({
   view,
   chartRange,
@@ -230,6 +250,7 @@ function ModelChartList({
   const eagerCount = progressive ? charts.length : Math.min(2, charts.length)
   return (
     <>
+      <BudgetChart view={view} indicator={indicator} />
       {charts.map((item, index) => (
         <VisibleHost key={item.group} eager={testEnv || index < eagerCount || progressive}>
           <MemoModelChartSection

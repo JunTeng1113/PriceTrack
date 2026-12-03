@@ -190,7 +190,7 @@ export function usedBoxes(
   return boxes
 }
 
-function lowestPerSeller(posts: readonly UsedPost[]): UsedPost[] {
+export function lowestPerSeller(posts: readonly UsedPost[]): UsedPost[] {
   const cheapest = new Map<string, UsedPost>()
   for (const post of posts) {
     const seller = withoutQuery(post.seller)

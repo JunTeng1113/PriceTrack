@@ -14,7 +14,7 @@ import {
 } from "./chart/geometry.ts"
 import { brandMarkup, buttonMarkup, chipGroupMarkup, chipVendorMarkup, listingTableMarkup, modelFilterMarkup } from "./fields.tsx"
 import { brandColorIndex, brandGroup, brandPaint, present, steppedPriceBounds, type Action, type PriceSeries, type View } from "./present.ts"
-import type { UsedBox, UsedPost } from "./used-post.ts"
+import { lowestPerSeller, type UsedBox, type UsedPost } from "./used-post.ts"
 
 function escapeHtml(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -1646,8 +1646,257 @@ export function renderShell(view: View, actions: readonly Action[]): string {
 export function renderPage(series: PriceSeries, actions: readonly Action[], usedPosts: readonly UsedPost[] = []): string {
   preparedBrandSvgs.clear()
   const view = present(series, actions, usedPosts)
-  const charts = view.modelCharts.map((chart) => modelSection(view, chart)).join("")
+  const charts = `${budgetChartMarkup(view, "month")}${view.modelCharts.map((chart) => modelSection(view, chart)).join("")}`
   return documentHtml(`${filterSection(view, actions)}${charts}`, chartControlMarkup(view))
+}
+
+type BudgetBand = {
+  group: string
+  label: string
+  lower: number
+  upper: number
+  median: number
+}
+
+function budgetWindowPhrase(window: IndicatorWindow): string {
+  if (window === "month") {
+    return "過去一個月"
+  }
+  if (window === "quarter") {
+    return "過去一季"
+  }
+  return "混合窗口"
+}
+
+function budgetCaption(window: IndicatorWindow): string {
+  const sample = window === "hybrid"
+    ? "混合窗口先看過去 30 天，不滿 5 筆就往前補到 5 筆，最長 90 天。"
+    : ""
+  return `直條是各核心規格在${budgetWindowPhrase(window)}的二手開價四分位距，離群開價先拿掉。${sample}下緣到上緣是多數開價的落點，中線是中位數。和同一條價格重疊的直條，就是這個預算買得到的規格；高出上緣就比多數開價貴。`
+}
+
+function budgetSeriesLabel(group: string): string {
+  const capacity = /(?:-| )(\d+)GB\b/i.exec(group)
+  const match = /(?:RTX|RX)\s*(\d{3,4})\s*(Ti)?(?:\s*(XT|SUPER))?/i.exec(group)
+  if (match === null || match[1] === undefined) {
+    return group.replace(/^(?:NVIDIA|AMD|INTEL)\s+/i, "")
+  }
+  const ti = match[2] !== undefined ? "Ti" : ""
+  const suffix = match[3] === undefined ? "" : match[3].toUpperCase() === "SUPER" ? "S" : " XT"
+  const size = capacity === null || capacity[1] === undefined ? "" : ` ${capacity[1]}G`
+  return `${match[1]}${ti}${suffix}${size}`
+}
+
+function asksInWindow(posts: readonly UsedPost[], end: string, window: IndicatorWindow): UsedPost[] {
+  const ordered = [...posts].sort((left, right) =>
+    left.date.localeCompare(right.date) || left.price - right.price || left.code.localeCompare(right.code, "zh-Hant"),
+  )
+  if (window === "hybrid") {
+    return hybridPosts(ordered, end)
+  }
+  const start = addMonths(end, window === "month" ? -1 : -3)
+  if (start === "") {
+    return []
+  }
+  const kept: UsedPost[] = []
+  for (const post of ordered) {
+    if (post.date >= start && post.date <= end) {
+      kept.push(post)
+    }
+  }
+  return kept
+}
+
+function hybridPosts(posts: readonly UsedPost[], cursor: string): UsedPost[] {
+  const recentStart = addDays(cursor, 1 - hybridRecentDays)
+  const horizon = addDays(cursor, 1 - hybridHorizonDays)
+  const recent: UsedPost[] = []
+  const older: UsedPost[] = []
+  for (const post of posts) {
+    if (post.date < horizon) {
+      continue
+    }
+    if (post.date > cursor) {
+      break
+    }
+    if (post.date >= recentStart) {
+      recent.push(post)
+      continue
+    }
+    older.push(post)
+  }
+  if (recent.length >= hybridSampleFloor) {
+    return recent
+  }
+  const need = hybridSampleFloor - recent.length
+  return [...older.slice(-need), ...recent]
+}
+
+function lowestByCode(posts: readonly UsedPost[]): UsedPost[] {
+  const byCode = new Map<string, UsedPost[]>()
+  for (const post of posts) {
+    const list = byCode.get(post.code) ?? []
+    list.push(post)
+    byCode.set(post.code, list)
+  }
+  const kept: UsedPost[] = []
+  for (const list of byCode.values()) {
+    for (const post of lowestPerSeller(list)) {
+      kept.push(post)
+    }
+  }
+  return kept
+}
+
+function withoutIsolatedExtremes(prices: readonly number[]): number[] {
+  const sorted = [...prices].sort((left, right) => left - right)
+  while (sorted.length >= 4) {
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (first === undefined || last === undefined) {
+      break
+    }
+    const highFence = quartileFence(sorted.slice(0, -1), 3)
+    const lowFence = quartileFence(sorted.slice(1), 3)
+    const dropHigh = highFence !== null && last > highFence.upper
+    const dropLow = lowFence !== null && first < lowFence.lower
+    if (!dropHigh && !dropLow) {
+      break
+    }
+    if (dropHigh && !dropLow) {
+      sorted.pop()
+      continue
+    }
+    if (dropLow && !dropHigh) {
+      sorted.shift()
+      continue
+    }
+    const middle = sorted.slice(1, -1)
+    const mid = rankedSlice(middle, 0, middle.length)
+    if (last - mid >= mid - first) {
+      sorted.pop()
+    } else {
+      sorted.shift()
+    }
+  }
+  return sorted
+}
+
+function budgetPrices(posts: readonly UsedPost[], end: string, window: IndicatorWindow): number[] {
+  return withoutIsolatedExtremes(lowestByCode(asksInWindow(posts, end, window)).map((post) => post.price))
+}
+
+function quartileSpan(prices: readonly number[]): { lower: number; upper: number; median: number } | null {
+  const count = prices.length
+  if (count === 0) {
+    return null
+  }
+  const sorted = [...prices].sort((left, right) => left - right)
+  const only = sorted[0] ?? 0
+  if (count === 1) {
+    return { lower: only, upper: only, median: only }
+  }
+  const lowerEnd = Math.floor(count / 2)
+  const upperStart = count % 2 === 1 ? lowerEnd + 1 : lowerEnd
+  return {
+    lower: rankedSlice(sorted, 0, lowerEnd),
+    upper: rankedSlice(sorted, upperStart, count),
+    median: rankedSlice(sorted, 0, count),
+  }
+}
+
+export function budgetChartMarkup(view: View, window: IndicatorWindow): string {
+  const range = view.queryRange
+  if (range === null) {
+    return ""
+  }
+  const bands: BudgetBand[] = []
+  for (const chart of view.modelCharts) {
+    const codes = new Set(visibleLines(chart, view.onSaleOnly).map((line) => line.code))
+    const posts = chart.usedPosts.filter((post) => codes.has(post.code))
+    const span = quartileSpan(budgetPrices(posts, range.end, window))
+    if (span === null) {
+      continue
+    }
+    bands.push({
+      group: chart.group,
+      label: budgetSeriesLabel(chart.group),
+      lower: span.lower,
+      upper: span.upper,
+      median: span.median,
+    })
+  }
+  bands.sort((left, right) =>
+    left.median - right.median
+    || left.lower - right.lower
+    || left.upper - right.upper
+    || left.label.localeCompare(right.label, "zh-Hant"),
+  )
+  if (bands.length === 0) {
+    return ""
+  }
+  return budgetSection(bands, window)
+}
+
+function budgetSection(bands: readonly BudgetBand[], window: IndicatorWindow): string {
+  const first = bands[0]
+  if (first === undefined) {
+    return ""
+  }
+  let min = first.lower
+  let max = first.upper
+  for (const band of bands) {
+    if (band.lower < min) {
+      min = band.lower
+    }
+    if (band.upper > max) {
+      max = band.upper
+    }
+  }
+  const axis = steppedPriceBounds(min, max)
+  const plotTopY = 10
+  const plotBottomY = 108
+  const axisX = 64
+  const column = 70
+  const barWidth = 28
+  const viewWidth = axisX + bands.length * column + 16
+  const viewHeight = 156
+  const yOf = (price: number): number => {
+    const span = axis.upper - axis.lower
+    if (span === 0) {
+      return (plotTopY + plotBottomY) / 2
+    }
+    return plotTopY + (1 - (price - axis.lower) / span) * (plotBottomY - plotTopY)
+  }
+  const ticks = priceTicks(axis.lower, axis.upper).filter((price, index, all) => index % 2 === 0 || price === all.at(-1))
+  const grid = ticks.map((price) => {
+    const y = yOf(price).toFixed(2)
+    return `<path d="M${axisX} ${y} H${viewWidth - 8}" fill="none" stroke="#e2e8f0" stroke-width="0.6" /><text data-budget-axis="y" x="60" y="${y}" font-size="7" fill="#334155" text-anchor="end" dominant-baseline="middle">${formatPrice(price)}</text>`
+  }).join("")
+  const figures = bands.map((band, index) => {
+    const yUpper = yOf(band.upper)
+    const yLower = yOf(band.lower)
+    const rawHeight = yLower - yUpper
+    const height = rawHeight < 1.2 ? 1.2 : rawHeight
+    const y = rawHeight < 1.2 ? (yUpper + yLower) / 2 - 0.6 : yUpper
+    const x = axisX + index * column + (column - barWidth) / 2
+    const center = x + barWidth / 2
+    const yMedian = yOf(band.median).toFixed(2)
+    const nameY = 124
+    return [
+      `<g data-budget-band data-group="${escapeAttribute(band.group)}" data-label="${escapeAttribute(band.label)}" data-lower="${band.lower}" data-upper="${band.upper}" data-median="${band.median}">`,
+      `<title>${escapeHtml(band.label)} ${formatSellingPrice(band.lower)}–${formatSellingPrice(band.upper)}</title>`,
+      `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barWidth}" height="${height.toFixed(2)}" fill="#c5d4ea" stroke="#1e293b" stroke-width="0.7" />`,
+      `<path data-median d="M${x.toFixed(2)} ${yMedian} H${(x + barWidth).toFixed(2)}" fill="none" stroke="#1e293b" stroke-width="1.3" />`,
+      `<text x="${center.toFixed(2)}" y="${nameY}" font-size="7" fill="#0f172a" text-anchor="middle">${escapeHtml(band.label)}</text>`,
+      `<text x="${center.toFixed(2)}" y="136" font-size="6" fill="#334155" text-anchor="middle">上 ${formatSellingPrice(band.upper)}</text>`,
+      `<text x="${center.toFixed(2)}" y="146" font-size="6" fill="#334155" text-anchor="middle">下 ${formatSellingPrice(band.lower)}</text>`,
+      "</g>",
+    ].join("")
+  }).join("")
+  const pixelWidth = Math.round(300 * viewWidth / viewHeight)
+  const svg = `<svg data-budget-chart viewBox="0 0 ${viewWidth} ${viewHeight}" width="${pixelWidth}" height="300" role="img">${grid}${figures}</svg>`
+  return `<section aria-label="各核心規格二手行情" class="mb-8 flex flex-col gap-2 text-sm"><h2 class="font-medium">各核心規格二手行情</h2><p>${escapeHtml(budgetCaption(window))}</p><div class="overflow-x-auto">${svg}</div></section>`
 }
 
 function formatSellingPrice(price: number): string {
