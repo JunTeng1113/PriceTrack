@@ -187,6 +187,8 @@ test("各系列二手行情改成橫向積木，價格重疊才往上疊", () =>
   const upperRect = upperCard?.querySelector("rect")
 
   expect(chart).not.toBeNull()
+  expect(chart?.getAttribute("width")).toBe("100%")
+  expect(chart?.getAttribute("style")).toContain("width:100%")
   expect(chart?.querySelector("[data-budget-axis='x']")).not.toBeNull()
   expect(bands.map((node) => node.getAttribute("data-label"))).toEqual(["4060", "4060Ti 16G", "4070"])
   expect(plain?.getAttribute("data-lower")).toBe("8500")

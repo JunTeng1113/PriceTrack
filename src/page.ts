@@ -1960,8 +1960,8 @@ function budgetSection(bands: readonly BudgetBand[], window: IndicatorWindow): s
       "</g>",
     ].join("")
   }).join("")
-  const svg = `<svg data-budget-chart viewBox="0 0 ${viewWidth} ${viewHeight}" width="${viewWidth}" height="${viewHeight}" role="img">${grid}${baseline}${figures}</svg>`
-  return `<section aria-label="各核心規格二手行情" class="mb-8 flex flex-col gap-2 text-sm"><h2 class="font-medium">各核心規格二手行情</h2><p>${escapeHtml(budgetCaption(window))}</p><div class="overflow-x-auto">${svg}</div></section>`
+  const svg = `<svg data-budget-chart viewBox="0 0 ${viewWidth} ${viewHeight}" width="100%" role="img" style="display:block;width:100%;height:auto;aspect-ratio:${viewWidth}/${viewHeight}">${grid}${baseline}${figures}</svg>`
+  return `<section aria-label="各核心規格二手行情" class="mb-8 flex w-full min-w-0 flex-col gap-2 text-sm"><h2 class="font-medium">各核心規格二手行情</h2><p>${escapeHtml(budgetCaption(window))}</p><div class="w-full min-w-0">${svg}</div></section>`
 }
 
 function formatSellingPrice(price: number): string {
