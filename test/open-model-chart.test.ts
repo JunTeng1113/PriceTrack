@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { expect, test } from "vitest"
+import { expect, test, vi } from "vitest"
 import { start } from "../src/browse.tsx"
 import { emptySeries, update, type Snapshot } from "../src/present.ts"
 
@@ -468,6 +468,143 @@ test("晶片分組可以複選，搜尋後留下勾選的圖", () => {
 
   expect(document.querySelector(`[aria-label="${older}"]`)).not.toBeNull()
   expect(document.querySelector(`[aria-label="${other}"]`)).toBeNull()
+})
+
+test("選 AMD 核心規格後搜尋會畫出該組", () => {
+  const html = `
+    <tr>
+      <td>顯示卡VGA</td>
+      <td>
+        <select name="n12">
+          <optgroup label="NVIDIA RTX4070"><option>華碩 DUAL-RTX4070-O12G(2535MHz), $18990</option></optgroup>
+          <optgroup label="AMD RX6800"><option>華碩 Radeon RX6800-16G(1800MHz), $19990</option></optgroup>
+        </select>
+      </td>
+    </tr>
+  `
+  start(update(emptySeries(), [{ capturedAt: "2024-06-15T02:00:00.000Z", html }]))
+
+  const item = (name: string): HTMLElement | undefined =>
+    [...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]')]
+      .find((node) => node.textContent === name)
+  const vendor = (name: string): HTMLButtonElement | undefined =>
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="晶片廠"] button')]
+      .find((node) => node.textContent === name)
+
+  vendor("AMD")?.click()
+  expect(vendor("AMD")?.getAttribute("aria-pressed")).toBe("true")
+  expect(item("AMD RX6800")?.classList.contains("hidden")).toBe(false)
+  expect(item("NVIDIA RTX4070")?.classList.contains("hidden")).toBe(true)
+  document.querySelector<HTMLElement>('[data-slot="select-trigger"]')?.click()
+  item("AMD RX6800")?.click()
+  document.querySelector<HTMLButtonElement>('button[aria-label="搜尋"]')?.click()
+
+  expect(document.querySelector('[aria-label="AMD RX6800"]')).not.toBeNull()
+  expect(document.querySelector('[aria-label="NVIDIA RTX4070"]')).toBeNull()
+})
+
+test("搜尋容量寫成 16G 的 AMD 分組時，仍畫出整理後的規格", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith("/api/models")) {
+      return new Response(JSON.stringify({
+        models: [],
+        groups: ["AMD Radeon RX7800XT-16G"],
+      }))
+    }
+    if (url.includes("/api/series")) {
+      return new Response(JSON.stringify({
+        quotes: [{
+          code: "華碩 Radeon RX7800XT-16G",
+          date: "2024-06-15",
+          sellingPrice: 19990,
+          group: "AMD Radeon RX7800XT-16G",
+          rowText: "華碩 Radeon RX7800XT-16G(1800MHz), $19990",
+          capturedAt: "2024-06-15T02:00:00.000Z",
+          rowIndex: 0,
+          source: "估價頁",
+        }],
+      }))
+    }
+    if (url.includes("/api/used")) {
+      return new Response(JSON.stringify({ posts: [] }))
+    }
+    return new Response("{}", { status: 404 })
+  }) as typeof fetch
+
+  start(emptySeries())
+  await vi.waitFor(() => {
+    const names = [...document.querySelectorAll('[data-slot="select-item"]')].map((node) => node.textContent)
+    expect(names).toContain("AMD Radeon RX7800XT-16G")
+  })
+  const vendor = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="晶片廠"] button')]
+    .find((node) => node.textContent === "AMD")
+  vendor?.click()
+  const item = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]')]
+    .find((node) => node.textContent === "AMD Radeon RX7800XT-16G")
+  item?.click()
+  document.querySelector<HTMLButtonElement>('button[aria-label="搜尋"]')?.click()
+  await vi.waitFor(() => {
+    expect(document.querySelector('[aria-label="AMD Radeon RX7800XT-16GB"]')).not.toBeNull()
+  })
+  globalThis.fetch = original
+})
+
+test("尚未載入報價時，搜尋 AMD 分組會向 API 要資料", async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith("/api/models")) {
+      return new Response(JSON.stringify({
+        models: [{ label: "4070", groups: ["NVIDIA RTX4070"] }],
+        groups: ["NVIDIA RTX4070", "AMD RX6800"],
+      }))
+    }
+    if (url.includes("/api/series")) {
+      return new Response(JSON.stringify({
+        quotes: [{
+          code: "華碩 Radeon RX6800-16G",
+          date: "2024-06-15",
+          sellingPrice: 19990,
+          group: "AMD RX6800",
+          rowText: "華碩 Radeon RX6800-16G(1800MHz), $19990",
+          capturedAt: "2024-06-15T02:00:00.000Z",
+          rowIndex: 0,
+          source: "估價頁",
+        }],
+      }))
+    }
+    if (url.includes("/api/used")) {
+      return new Response(JSON.stringify({ posts: [] }))
+    }
+    return new Response("{}", { status: 404 })
+  }) as typeof fetch
+
+  start(emptySeries())
+  await vi.waitFor(() => {
+    const names = [...document.querySelectorAll('[data-slot="select-item"]')].map((node) => node.textContent)
+    expect(names).toContain("AMD RX6800")
+  })
+
+  const vendor = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="晶片廠"] button')]
+    .find((node) => node.textContent === "AMD")
+  vendor?.click()
+  const item = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]')]
+    .find((node) => node.textContent === "AMD RX6800")
+  expect(item?.classList.contains("hidden")).toBe(false)
+  document.querySelector<HTMLElement>('[data-slot="select-trigger"]')?.click()
+  item?.click()
+  document.querySelector<HTMLButtonElement>('button[aria-label="搜尋"]')?.click()
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[aria-label="AMD RX6800"]')).not.toBeNull()
+  })
+  const seriesCall = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls
+    .map((call) => String(call[0]))
+    .find((url) => url.includes("/api/series"))
+  expect(seriesCall).toContain(encodeURIComponent("AMD RX6800"))
+  globalThis.fetch = original
 })
 
 test("點型號 checkbox 就改畫該型號，並清掉已選的晶片分組", () => {

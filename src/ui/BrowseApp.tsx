@@ -80,6 +80,7 @@ function BrowseApp({
   const [vendor, setVendor] = useState("NVIDIA")
   const [draftChips, setDraftChips] = useState<string[]>([])
   const [modelCatalog, setModelCatalog] = useState<ModelOption[]>([])
+  const [catalogGroups, setCatalogGroups] = useState<string[]>([])
   const [bundles, setBundles] = useState<Readonly<Record<string, ModelBundle>>>({})
   const bundlesRef = useRef(bundles)
   bundlesRef.current = bundles
@@ -176,11 +177,12 @@ function BrowseApp({
     }
     let cancelled = false
     setLoadingText("正在讀取型號清單")
-    void fetchModelCatalog().then((models) => {
+    void fetchModelCatalog().then((catalog) => {
       if (cancelled) {
         return
       }
-      setModelCatalog(models)
+      setModelCatalog(catalog.models)
+      setCatalogGroups([...catalog.groups])
       setLoadingText("")
     })
     return () => {
@@ -237,28 +239,78 @@ function BrowseApp({
     ])
   }
 
-  const onSearch = (): void => {
+  const applySearch = (names: readonly string[]): void => {
     const start = startRef.current?.value ?? ""
     const end = endRef.current?.value ?? ""
-    flushSync(() => {
-      setActions((previous) => {
-        const kept = previous.filter(
-          (action) =>
-            action.type !== "setKeyword"
-            && action.type !== "setChipGroup"
-            && action.type !== "setRange"
-            && action.type !== "setGeneration",
-        )
-        const next: Action[] = [...kept, { type: "setKeyword", text: "" }]
-        for (const name of draftChips) {
-          next.push({ type: "setChipGroup", name })
-        }
-        if (start !== "" && end !== "") {
-          next.push({ type: "setRange", start, end })
-        }
-        return next
-      })
+    setActions((previous) => {
+      const kept = previous.filter(
+        (action) =>
+          action.type !== "setKeyword"
+          && action.type !== "setChipGroup"
+          && action.type !== "setRange"
+          && action.type !== "setGeneration",
+      )
+      const next: Action[] = [...kept, { type: "setKeyword", text: "" }]
+      for (const name of names) {
+        next.push({ type: "setChipGroup", name })
+      }
+      if (start !== "" && end !== "") {
+        next.push({ type: "setRange", start, end })
+      }
+      return next
     })
+  }
+
+  const onSearch = (): void => {
+    const loaded = new Set<string>()
+    for (const quote of series.quotes) {
+      loaded.add(quote.group)
+    }
+    for (const bundle of Object.values(bundlesRef.current)) {
+      for (const quote of bundle.quotes) {
+        loaded.add(quote.group)
+      }
+    }
+    const missing = series.quotes.length > 0 ? [] : draftChips.filter((name) => !loaded.has(name))
+    if (missing.length === 0) {
+      flushSync(() => {
+        applySearch(draftChips)
+      })
+      return
+    }
+    const token = fetchToken.current + 1
+    fetchToken.current = token
+    setLoadingText("正在讀取")
+    void Promise.all([fetchQuotesForGroups(missing), fetchUsedForGroups(missing)]).then(
+      ([quotes, used]) => {
+        if (fetchToken.current !== token) {
+          return
+        }
+        const previous = bundlesRef.current.chips
+        const nextQuotes = previous === undefined ? [] : previous.quotes.map((quote) => quote)
+        for (const quote of quotes) {
+          if (!nextQuotes.some((item) => item.code === quote.code && item.date === quote.date)) {
+            nextQuotes.push(quote)
+          }
+        }
+        const nextUsed = previous === undefined ? [] : previous.used.map((post) => post)
+        for (const post of used) {
+          if (!nextUsed.some((item) => item.link === post.link && item.code === post.code && item.price === post.price)) {
+            nextUsed.push(post)
+          }
+        }
+        const nextBundles = {
+          ...bundlesRef.current,
+          chips: { quotes: nextQuotes, used: nextUsed },
+        }
+        flushSync(() => {
+          bundlesRef.current = nextBundles
+          setBundles(nextBundles)
+          applySearch(draftChips)
+          setLoadingText("")
+        })
+      },
+    )
   }
 
   const onToggleModel = (label: string): void => {
@@ -427,6 +479,7 @@ function BrowseApp({
         <FilterPanel
           view={listView}
           chipGroups={draftChips}
+          chipOptions={catalogGroups.length > 0 ? catalogGroups : listView.chipGroups}
           appliedChipGroups={selectedChipGroups}
           modelLabels={modelLabels}
           vendor={vendor}

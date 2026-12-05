@@ -513,6 +513,25 @@ function rememberPosts(posts: readonly UsedPost[], spellings: ReadonlyMap<string
   return recorded
 }
 
+function chosenGroupMatch(prepared: PreparedSeries, storedGroup: string, chosen: readonly string[]): boolean {
+  if (chosen.includes(storedGroup)) {
+    return true
+  }
+  const codes = prepared.codesByGroup.get(storedGroup) ?? []
+  for (const name of chosen) {
+    const named = chipModelName(name)
+    if (named === null || named === "") {
+      continue
+    }
+    for (const code of codes) {
+      if (canonicalGroup(named, code) === storedGroup) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export function present(series: PriceSeries, actions: readonly Action[], usedPosts: readonly UsedPost[] = []): View {
   const prepared = prepareSeries(series.quotes)
   let keyword = ""
@@ -584,7 +603,7 @@ export function present(series: PriceSeries, actions: readonly Action[], usedPos
   const chipGroups = prepared.chipGroups
   const visible = keyword === "" && chosenGroups.length === 0 ? [] : quotesInRange(prepared, queryRange)
   const pool = uniqueCodes(visible).filter((code) =>
-    chosenGroups.length === 0 || visible.some((quote) => quote.code === code && chosenGroups.includes(quote.group)),
+    chosenGroups.length === 0 || visible.some((quote) => quote.code === code && chosenGroupMatch(prepared, quote.group, chosenGroups)),
   )
   const candidates = pool
     .filter((code) => keyword === "" || matchesKeyword(code, latestRowText(visible, code), keyword))
@@ -601,7 +620,7 @@ export function present(series: PriceSeries, actions: readonly Action[], usedPos
     ? generationSet
       ? chipGroups.filter((group) => isRtxGeneration(group, generation))
       : []
-    : chipGroups.filter((group) => chosenGroups.includes(group))
+    : chipGroups.filter((group) => chosenGroupMatch(prepared, group, chosenGroups))
   const recordedPosts = rememberPosts(usedPosts, prepared.spellings)
   const modelCharts = shownGroups.map((group) => {
     const focus = focusByGroup.get(group) ?? ""

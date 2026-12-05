@@ -24,14 +24,14 @@ function parseGroups(raw: string | null): string[] {
   return groups
 }
 
-export async function modelsPayload(): Promise<{ models: ModelOption[] }> {
+export async function modelsPayload(): Promise<{ models: ModelOption[]; groups: string[] }> {
   const groups = await listChipGroups("gpu")
   const labels = rtxModelLabels(groups)
   const models: ModelOption[] = labels.map((label) => ({
     label,
     groups: groups.filter((group) => rtxModelLabel(group) === label),
   }))
-  return { models }
+  return { models, groups }
 }
 
 export async function seriesPayload(groupQuery: string | null = null): Promise<{ quotes: unknown[] }> {

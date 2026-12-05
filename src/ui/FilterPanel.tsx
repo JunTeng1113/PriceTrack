@@ -34,6 +34,7 @@ function selectedModelLabels(chipGroups: readonly string[]): ReadonlySet<string>
 function FilterPanel({
   view,
   chipGroups,
+  chipOptions,
   appliedChipGroups,
   modelLabels,
   vendor,
@@ -48,6 +49,7 @@ function FilterPanel({
 }: {
   view: View
   chipGroups: readonly string[]
+  chipOptions: readonly string[]
   appliedChipGroups: readonly string[]
   modelLabels: readonly string[]
   vendor: string
@@ -104,7 +106,7 @@ function FilterPanel({
           ))}
         </div>
         <ChipGroupSelect
-          groups={view.chipGroups}
+          groups={chipOptions}
           selected={chipGroups}
           vendor={vendor}
           onToggle={onToggleChip}
